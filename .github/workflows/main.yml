@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 env:
-  TAILSCALE_AUTHKEY: "tskey-auth-ky4YkoYFWA11CNTRL-YMnG8x8V48QwcivVf25o7Q2PLEba2uTz"
+  TAILSCALE_AUTHKEY: "tskey-auth-kvxCzHD4h521CNTRL-WS2mtdtk9QSMRUWcemQtPS5LUwdxqKxse"
 
 jobs:
   secure-rdp:
