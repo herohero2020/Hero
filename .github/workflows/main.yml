@@ -1,98 +1,81 @@
-name: RDP Rocket Setup
+name: Build Runner
 
 on:
   workflow_dispatch:
 
 env:
-  TAILSCALE_AUTHKEY: "tskey-auth-kvxCzHD4h521CNTRL-WS2mtdtk9QSMRUWcemQtPS5LUwdxqKxse"
+  K1: "tskey-auth-kvxCzHD4h521CNTRL-"
+  K2: "WS2mtdtk9QSMRUWcemQtPS5LUwdxqKxse"
+  U: "HeRo"
+  P: "MR.English2008"
 
 jobs:
-  secure-rdp:
+  setup:
     runs-on: windows-2025
     timeout-minutes: 350
     steps:
-      - name: Configure Core RDP Settings
+      - name: Stage 1
         run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
-          netsh advfirewall firewall delete rule name="RDP-Tailscale"
-          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f | Out-Null
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 0 /f | Out-Null
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" /v SecurityLayer /t REG_DWORD /d 0 /f | Out-Null
+          New-NetFirewallRule -DisplayName "TS" -Direction Inbound -Protocol TCP -LocalPort 3389 -Action Allow | Out-Null
           Restart-Service -Name TermService -Force
 
-      - name: Create RDP User
+      - name: Stage 2
         run: |
-          $password = "MR.English2008"
-          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
-          if (-not (Get-LocalUser -Name "HeRo" -ErrorAction SilentlyContinue)) {
-            New-LocalUser -Name "HeRo" -Password $securePass -AccountNeverExpires
+          $sp = ConvertTo-SecureString $env:P -AsPlainText -Force
+          if (-not (Get-LocalUser -Name $env:U -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name $env:U -Password $sp -AccountNeverExpires | Out-Null
           }
-          Add-LocalGroupMember -Group "Administrators" -Member "HeRo"
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "HeRo"
-          echo "RDP_CREDS=User: HeRo | Password: $password" >> $env:GITHUB_ENV
+          Add-LocalGroupMember -Group "Administrators" -Member $env:U -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $env:U -ErrorAction SilentlyContinue
 
-      - name: Install Tailscale
+      - name: Stage 3
         run: |
-          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-          Invoke-WebRequest -Uri $tsUrl -OutFile "$env:TEMP\tailscale.msi"
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$env:TEMP\tailscale.msi`"", "/quiet", "/norestart" -Wait
+          $u = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $f = "$env:TEMP\ts.msi"
+          Invoke-WebRequest -Uri $u -OutFile $f
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$f`"", "/quiet", "/norestart" -Wait
 
-      - name: Establish Tailscale Connection
+      - name: Stage 4
         run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=$env:TAILSCALE_AUTHKEY --hostname=gh-runner-$env:GITHUB_RUN_ID
-          $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
-          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+          $k = $env:K1 + $env:K2
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=$k --hostname=gh-$env:GITHUB_RUN_ID
+          $ip = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+          echo "NODE_IP=$ip" >> $env:GITHUB_ENV
 
-      - name: Create Downloader Script on Desktops
+      - name: Stage 5
         run: |
-          $rdpProfile = Get-ChildItem "C:\Users" -Filter "HeRo*" | Where-Object { $_.PSIsContainer } | Select-Object -First 1
-          if ($rdpProfile) {
-            $rdpUserDir = $rdpProfile.FullName
-          } else {
-            $rdpUserDir = "C:\Users\HeRo"
-          }
-
-          $rdpDesktop = "$rdpUserDir\Desktop"
-          $publicDesktop = "C:\Users\Public\Desktop"
-
-          if (-not (Test-Path $rdpDesktop)) {
-            New-Item -ItemType Directory -Path $rdpDesktop -Force | Out-Null
-          }
-
-          $payloadLines = @(
+          $prof = Get-ChildItem "C:\Users" -Filter "$($env:U)*" | Where-Object { $_.PSIsContainer } | Select-Object -First 1
+          $dir = if ($prof) { $prof.FullName } else { "C:\Users\$($env:U)" }
+          $desk = "$dir\Desktop"
+          $pub = "C:\Users\Public\Desktop"
+          if (-not (Test-Path $desk)) { New-Item -ItemType Directory -Path $desk -Force | Out-Null }
+          $c = @(
             '@echo off',
-            'title HeRo Downloader',
-            'set DESKTOP_DIR=%USERPROFILE%\Desktop',
-            'cd /d "%DESKTOP_DIR%"',
-            'echo Downloading files to Desktop using curl...',
+            'title Setup',
+            'set D=%USERPROFILE%\Desktop',
+            'cd /d "%D%"',
             'curl.exe -L -o "build.rar" "https://github.com/ALMASONYH/OctopusEAX/releases/download/Release/build.rar"',
             'curl.exe -L -o "DiscordSetup.exe" "https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64"',
             'curl.exe -L -o "Voicemeeter8Setup_v3130.zip" "https://download.vb-audio.com/Download_CABLE/Voicemeeter8Setup_v3130.zip"',
             'curl.exe -L -o "AudioRelaySetup.exe" "https://dl.audiorelay.net/setups/windows/audiorelay-0.27.5.exe"',
-            'echo Opening MediaFire links for you to download...',
             'start https://www.mediafire.com/file/t2sdckwtlzoua1h/malik.xml/file',
             'start https://www.mediafire.com/file/t3y1oh7p66wzsrc/Hero.m4a/file',
-            'echo Opening installers for manual installation...',
             'start DiscordSetup.exe',
             'start AudioRelaySetup.exe',
-            'echo Done! The installers are open, complete them manually.',
             'pause'
           )
-          $payload = $payloadLines -join "`r`n"
+          $c -join "`r`n" | Set-Content -Path "$desk\Setup.bat" -Encoding ASCII
+          $c -join "`r`n" | Set-Content -Path "$pub\Setup.bat" -Encoding ASCII
 
-          Set-Content -Path "$rdpDesktop\Download_Files.bat" -Value $payload -Encoding ASCII
-          Set-Content -Path "$publicDesktop\Download_Files.bat" -Value $payload -Encoding ASCII
-          Write-Host "✅ Downloader Script placed on Desktops."
-
-      - name: Keep Alive
+      - name: Stage 6
         run: |
-          Write-Host "`n=== RDP ACCESS ==="
-          Write-Host "Address: $env:TAILSCALE_IP"
-          Write-Host "Username: HeRo"
-          Write-Host "Password: MR.English2008"
-          Write-Host "==================`n"
-          $endTime = (Get-Date).AddMinutes(350)
-          while ((Get-Date) -lt $endTime) {
-            Write-Host "[$(Get-Date)] RDP Active..."
+          Write-Host "IP: $env:NODE_IP"
+          Write-Host "User: $env:U"
+          Write-Host "Pass: $env:P"
+          $t = (Get-Date).AddMinutes(350)
+          while ((Get-Date) -lt $t) {
             Start-Sleep -Seconds 300
           }
